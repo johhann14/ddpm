@@ -190,7 +190,7 @@ class Trainer:
 
         self.logger.plot_png()
 
-        if (self.step+1) % 2 == 0:
+        if (self.step+1) % 20 == 0:
             self.logger.save_checkpoint(
                         model_state_dict=self.model.state_dict(),
                         ema_state_dict=self.ema.state_dict(),
