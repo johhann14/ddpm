@@ -322,7 +322,7 @@ class AttenionFiLMResUNet(nn.Module):
 
         x = res1_bottleneck(x, t)
         x = attn_bottleneck(x) + x
-        x = res2_bottlenetck(x)
+        x = res2_bottlenetck(x, t)
 
 
         for b1, b2, attn, upsample in self.decoder:
