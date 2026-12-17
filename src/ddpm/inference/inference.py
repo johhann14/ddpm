@@ -14,6 +14,9 @@ from einops import rearrange
 from torchvision.utils import make_grid, save_image
 from PIL import Image
 from typing import Union
+import os
+import argparse
+from tqdm import tqdm
 
 class InferenceEngine():
 
@@ -22,27 +25,45 @@ class InferenceEngine():
             run_folder: str,
             mode: str,
             device,
-
+            weights: str = "ema",
     ):
         self.device = device
         self.run_folder = run_folder
         self.mode = mode
-
+        self.weights = weights
         self.init()
 
     def init(
             self,
     ):
         checkpoint_file = f'{self.run_folder}/checkpoints/{self.mode}_model.pt'
-        checkpoint = torch.load(f=checkpoint_file, weights_only=False)
-        model_state_dict = checkpoint['model_state_dict']
+        checkpoint = torch.load(f=checkpoint_file, weights_only=False, map_location=self.device)
+
         cfg_file = f'{self.run_folder}/config.yaml'
         cfg = OmegaConf.load(cfg_file)
         model_cfg = cfg.model
+        # ema or raw
+
+        if self.weights == "ema":
+            ema_state_dict = checkpoint['ema_state_dict']
+            model_state_dict = {k.removeprefix("module."): v for k,v in ema_state_dict.items() if k != "n_averaged"}
+
+        else:
+            model_state_dict = checkpoint['model_state_dict']
+        
+        from ddpm.models.modules import Attend_sdpa, Attend_flashTriton, Attend
+        attention_map = {
+               "sdpa": Attend_sdpa,
+               "naive": Attend,
+               "flashTriton": Attend_flashTriton,
+           }
+       
         model = DiffusionModel(
                     T=model_cfg.diffusion_steps, 
                     in_channels=model_cfg.in_channels, 
-                    in_size=tuple(model_cfg.in_size)
+                    in_size=tuple(model_cfg.in_size),
+                    attention_cl=attention_map[model_cfg.attention_cl],
+                    attention_resolutions=tuple(model_cfg.attention_resolutions)
         )
         # print(f"Model_state_dict de bug : {model_state_dict.keys()}")
         model.load_state_dict(state_dict=model_state_dict, strict=True)
@@ -54,43 +75,64 @@ class InferenceEngine():
         print(f"Model init!")
 
 
+    @staticmethod
+    def to_img(x: torch.Tensor) -> torch.Tensor:
+        return (x.clamp(-1, 1) + 1) / 2 # [0, 1] -> 1,1
+ 
+
+ 
     @torch.no_grad()
     def sample(
             self,
             shape,
             return_all_timesteps,
+            progress: bool = True
     ):
-        print(f"Sampling....")
+        # print(f"Sampling....")
         self.model.eval()
         bs = shape[0]
         x = torch.randn(shape, device=self.device)
 
-        img_list = [x]
+        img_list = [x.cpu()] if return_all_timesteps else None
 
-        for t in reversed(range(1, self.timesteps)):
+        pbar = tqdm(
+            iterable=reversed(range(0, self.timesteps)),
+            total=self.timesteps,
+            disable=not progress,
+        )
+        for t in pbar:
             # print(f"Timesteps: {t}")
             x = self.model.sampling(x, t)
-            img_list.append(x)
-
+            if return_all_timesteps:
+                img_list.append(x.cpu())
 
         if return_all_timesteps:
             return torch.stack(img_list, dim=0)
-        else:
-            return x
+        return x
 
 
     def save_final_images(
             self,
             x: torch.Tensor,
+            start_idx: int = 0, 
+            folder: str | None = None,
     ):
-        None
+        final_images_folder = folder or f'{self.run_folder}/samples/final_images'
+        os.makedirs(final_images_folder, exist_ok=True)
+
+        imgs = self.to_img(x.detach())
+        for i, img in enumerate(imgs):
+            save_image(img, f"{final_images_folder}/{start_idx + i:05d}.png")
+
+        # save_image(imgs, f'{self.run_folder}/samples/grid.png', nrow=4, padding=2)
+
 
     def make_gif(
             self,
             img_lists: torch.Tensor,
             gif_shape,
             duration_ms,
-            n_hold_final,
+            hold_final_ms,
             file_name,
     ):
 
@@ -114,19 +156,19 @@ class InferenceEngine():
 
             L.append(Image.fromarray(grid_numpy))
 
-        frames = L[:700:100] + L[700::5]
-        if n_hold_final > 0:
-            last_img = L[-1]
-            for _ in range(n_hold_final):
-                frames.append(last_img)
+        cut = int(0.7 * len(L))
+        frames = L[:cut:100] + L[cut::5]
+        if frames[-1] is not L[-1]:
+            frames.append(L[-1])
 
+        durations = [duration_ms] * (len(frames) - 1) + [hold_final_ms]
         samples_dir = f'{self.run_folder}/samples'
 
         frames[0].save(
             f"{samples_dir}/{file_name}",
             save_all=True,
             append_images=frames[1:],
-            duration=duration_ms,
+            duration=durations,
             loop=0
         )
 
@@ -134,11 +176,43 @@ class InferenceEngine():
             
 
         
+    def generate_to_folder(
+            self,
+            n_samples: int = 50000,
+            bs: int = 256,
+            out_dir: str | None = None,
+
+    ):
+        out_dir = out_dir or f'{self.run_folder}/samples/fid_{self.mode}_{self.weights}'
+        os.makedirs(out_dir, exist_ok=True)
+
+        C = self.cfg.model.in_channels
+        H, W = tuple(self.cfg.model.in_size)
+
+        for start in tqdm(range(0, n_samples, bs), desc=f"Generating {n_samples}"):
+            # 0, 256, 512, .... 49920 
+            b = min(bs, n_samples - start)
+
+            if os.path.exists(f'{out_dir}/{start + b - 1:05d}.png'):
+                continue
+            x = self.sample(shape=(b, C, H, W), return_all_timesteps=False, progress=False)
+            self.save_final_images(x, start_idx=start, folder=out_dir)
+
+
+
 if __name__ == "__main__":
 
-    run_dir = "/home/joh/Sync/pro/ddpm/experiments/CIFAR10/baseline_bs32_epoch500_20261022-234515"
-    mode = "latest"
-    device = "cuda"
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--run_dir", help="trainer folder", type=str)
+    parser.add_argument("--mode", help='checkpoint mode', default='latest', type=str)
+    parser.add_argument("--device", help='device where to work on', default='cuda', type=str)
+
+    args = parser.parse_args()
+
+    # run_dir = "/home/joh/Sync/pro/ddpm/experiments/CIFAR10/baseline_bs32_epoch500_20261022-234515"
+    run_dir = args.run_dir
+    mode = args.mode
+    device = args.device
 
     engine = InferenceEngine(run_folder=run_dir, mode=mode, device=device)
     out = engine.sample(
@@ -146,13 +220,22 @@ if __name__ == "__main__":
         return_all_timesteps=True
     )
     print(out.shape)
-# 
+    final_tensors = out[-1]
+    engine.save_final_images(final_tensors)
     engine.make_gif(
         img_lists=out,
         gif_shape=(4,4),
-        duration_ms=5,
-        n_hold_final=1000,
+        duration_ms=50,
+        hold_final_ms=3000,
         file_name="test.gif"
     )
+
+    # engine.generate_to_folder(
+    #     n_samples=10000,
+    #     bs=64,
+    #     out_dir=None
+    # )
+
 #     save_image((out[-1].clamp(-1, 1) +1 )/2, fp="t.png", nrow=4)
         
+

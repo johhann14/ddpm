@@ -12,11 +12,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 from einops import rearrange
 from einops.layers.torch import Rearrange
-
+from ddpm.models.triton_attention import TritonAttention
 
 
 class Block(nn.Module):
-    def __init__(self, in_channels, out_channels, groups):
+    def __init__(self, in_channels, out_channels, groups, dropout=0.0):
         super().__init__()
         self.conv = nn.Conv2d(
                         in_channels=in_channels,
@@ -28,7 +28,8 @@ class Block(nn.Module):
         self.activation = nn.SiLU()
 
         self.in_channels = in_channels
-    
+        self.dropout = nn.Dropout(p=dropout)    
+
     def forward(self, x, film_modulation = None):
         # B C H W
         # film = gamma, beta for modulation
@@ -44,15 +45,15 @@ class Block(nn.Module):
             
         out = self.activation(out)
 
-        return out
+        return self.dropout(out)
 
 
 
 class ResBlock(nn.Module):
     # B1, B2, res connection
-    def __init__(self, in_channels, out_channels, groups, time_emb_dim):
+    def __init__(self, in_channels, out_channels, groups, time_emb_dim, dropout=0.0):
         super().__init__()
-        self.b1 = Block(in_channels=in_channels, out_channels=out_channels, groups=groups)
+        self.b1 = Block(in_channels=in_channels, out_channels=out_channels, groups=groups, dropout=dropout)
         self.b2 = Block(in_channels=out_channels, out_channels=out_channels, groups=groups)
         self.in_channels = in_channels
         self.out_channels = out_channels
@@ -127,6 +128,35 @@ class Attend(nn.Module):
 
         return o
 
+class Attend_sdpa(nn.Module):
+    def __init__(self, dropout=0.0):
+        super().__init__()
+        self.dropout = dropout
+        self.attn_dropout = nn.Dropout(dropout)
+
+    def forward(self, q, k, v):
+        # compuite qkT -> softmax -> dot v
+        # q : [B, num_heads, seq_len, hidden_dim]
+
+        # usual writting: q @ k avec k on transpose (B, N, hiddden_dim, seq_len) + make contiguous  
+        # and simply do @
+    
+        # try with einsum notation 
+        # a @ b = torch.einsum(“ij,jk->ik”, A, B)
+        # the sum is compute along the missing dim
+
+        return F.scaled_dot_product_attention(q, k, v, dropout_p=self.dropout if self.training else 0.0)
+
+
+class Attend_flashTriton(nn.Module):
+    def __init__(self, dropout=0.0):
+        super().__init__()
+        self.dropout = dropout
+        self.attn_dropout = nn.Dropout(dropout)
+
+
+    def forward(self, q, k , v):
+        return TritonAttention.apply(q, k, v, False, q.shape[-1] ** 0.5)
 class RMSNorm(nn.Module):
     def __init__(self, dim):
         super().__init__()
@@ -137,13 +167,13 @@ class RMSNorm(nn.Module):
 
 
 class Attention(nn.Module):
-    def __init__(self, dim, heads=4, dim_head=32, norm_fn=RMSNorm):
+    def __init__(self, dim, heads=4, dim_head=32, attention_cl=Attend_sdpa, norm_cl=RMSNorm):
         super().__init__()
         self.heads = heads
         hidden_dim = dim_head * heads
 
-        self.norm = norm_fn(dim)
-        self.attention = Attend()
+        self.norm = norm_cl(dim)
+        self.attention = attention_cl()
         # same as doing nn.Linear with Wq Wk Wv, bc kernel_size=1 so no spatial mixing and no bias
         # -> b, hidden_dim * 3, h, w
         self.to_qkv = nn.Conv2d(
@@ -214,7 +244,17 @@ def Upsample(dim, dim_out = None):
         nn.Conv2d(dim, dim_out, 3, padding = 1)
     )
 
-class AttenionFiLMResUNet(nn.Module):
+class ResidualAttention(Attention):
+    def forward(self, x):
+        return super().forward(x) + x
+
+
+# Attention(dim=dim_in, heads=4, dim_head=32, attention_cl=attention_cl ,norm_cl=RMSNorm),
+def make_attention(img_size, stage, attention_resolutions, dim, heads, dim_head, attention_cl, norm_cl):
+    res = img_size // (2**stage)
+    return ResidualAttention(dim=dim, heads=heads, dim_head=dim_head, attention_cl=attention_cl, norm_cl=norm_cl) if res in attention_resolutions else nn.Identity()  
+
+class AttentionFiLMResUNet(nn.Module):
 
     def __init__(
             self,
@@ -224,9 +264,12 @@ class AttenionFiLMResUNet(nn.Module):
             base_channels,
             dim_mults = (1, 2, 4, 8),
             groups=8,
+            dropout=0.0,
+            attention_cl=Attend_sdpa,
+            attention_resolutions=(16,),
     ):
         super().__init__()
-
+        # print(f"atttt : {attention_cl}")
         self.in_proj = nn.Conv2d(
                             in_channels=in_channels,
                             out_channels=initial_channels,
@@ -253,7 +296,7 @@ class AttenionFiLMResUNet(nn.Module):
         self.out_resblock = ResBlock(
                                 in_channels=base_channels*2,
                                 out_channels=base_channels,
-                                groups=8, time_emb_dim=time_dim
+                                groups=8, time_emb_dim=time_dim, dropout=dropout,
         )
         self.out_proj = nn.Conv2d(
                             in_channels=base_channels,
@@ -261,30 +304,35 @@ class AttenionFiLMResUNet(nn.Module):
                             kernel_size=1
         )
 
-
-        # 32 64 128 256 512
+        # dim mult : 1,2,4,8
+        # initial_channels: 64
+        # base_channels: 64
+        # 64 128 256 512
+        # => dims_list: 64, 64, 128, 256, 512
         dims_list = [initial_channels, *map(lambda x: base_channels * x, dim_mults)]
 
+        # in_out = [64, 64, 128, 256] et [64, 128, 256, 512]
 
         in_out = list(zip(dims_list[:-1], dims_list[1:]))
         # 32-64, 64-128, 128-256, 256-512 
         # print(f"DIM LIST : {dims_list}")
+        #64-64, 64-128, 128-256, 256-512
         for i, (dim_in , dim_out) in enumerate(in_out):
             is_last = i >= (len(in_out) - 1)
 
             self.encoder.append(nn.ModuleList([
-                ResBlock(in_channels=dim_in, out_channels=dim_in, groups=8, time_emb_dim=time_dim),
-                ResBlock(in_channels=dim_in, out_channels=dim_in, groups=8, time_emb_dim=time_dim),
-                Attention(dim=dim_in, heads=4, dim_head=32, norm_fn=RMSNorm),
+                ResBlock(in_channels=dim_in, out_channels=dim_in, groups=8, time_emb_dim=time_dim, dropout=dropout),
+                ResBlock(in_channels=dim_in, out_channels=dim_in, groups=8, time_emb_dim=time_dim, dropout=dropout),
+                make_attention(img_size=32, stage=i, attention_resolutions=attention_resolutions,dim=dim_in, heads=4, dim_head=32, attention_cl=attention_cl ,norm_cl=RMSNorm),
                 Downsample(dim=dim_in, dim_out=dim_out) if not is_last else nn.Conv2d(dim_in, dim_out, 3, padding=1)
                 
             ]))
 
 
         self.bottleneck.append(nn.ModuleList([
-            ResBlock(dims_list[-1], dims_list[-1], groups=8, time_emb_dim=time_dim),
-            Attention(dims_list[-1]),
-            ResBlock(dims_list[-1], dims_list[-1], groups=8, time_emb_dim=time_dim)
+            ResBlock(dims_list[-1], dims_list[-1], groups=8, time_emb_dim=time_dim, dropout=dropout),
+            ResidualAttention(dims_list[-1], attention_cl=attention_cl),
+            ResBlock(dims_list[-1], dims_list[-1], groups=8, time_emb_dim=time_dim, dropout=dropout)
         ]))
 
         for i, (dim_in, dim_out) in enumerate(reversed(in_out)):
@@ -292,9 +340,9 @@ class AttenionFiLMResUNet(nn.Module):
             is_last = i == (len(in_out) -1)
 
             self.decoder.append(nn.ModuleList([
-                ResBlock(in_channels=dim_out + dim_in, out_channels=dim_out, groups=8, time_emb_dim=time_dim),
-                ResBlock(in_channels=dim_out + dim_in, out_channels=dim_out, groups=8, time_emb_dim=time_dim),
-                Attention(dim=dim_out),
+                ResBlock(in_channels=dim_out + dim_in, out_channels=dim_out, groups=8, time_emb_dim=time_dim, dropout=dropout),
+                ResBlock(in_channels=dim_out + dim_in, out_channels=dim_out, groups=8, time_emb_dim=time_dim, dropout=dropout),
+                make_attention(img_size=32, stage=len(in_out) - 1 - i, attention_resolutions=attention_resolutions,dim=dim_out, heads=4, dim_head=32, attention_cl=attention_cl ,norm_cl=RMSNorm),
                 Upsample(dim=dim_out, dim_out=dim_in) if not is_last else nn.Conv2d(dim_out, dim_in, 3, padding=1)
             ]))
 
@@ -314,14 +362,16 @@ class AttenionFiLMResUNet(nn.Module):
             x = b1(x, t)
             skip_connections.append(x)
             x = b2(x, t)
-            x = attn(x) + x
+            # x = attn(x) + x
+            x = attn(x) # bc introduce residual attention 
             skip_connections.append(x)
             x = downsample(x)
 
         res1_bottleneck, attn_bottleneck, res2_bottlenetck = self.bottleneck[0]
 
         x = res1_bottleneck(x, t)
-        x = attn_bottleneck(x) + x
+        # x = attn_bottleneck(x) + x
+        x = attn_bottleneck(x)  # bc introduce residual attention 
         x = res2_bottlenetck(x, t)
 
 
@@ -330,11 +380,12 @@ class AttenionFiLMResUNet(nn.Module):
             x = b1(x, t)
             x = torch.cat((x, skip_connections.pop()), dim=1)
             x = b2(x, t)
-            x = attn(x) + x
+            # x = attn(x) + x
+            x = attn(x)
             x = upsample(x)
 
         x = torch.cat((x, r), dim=1)
-        x = self.out_resblock(x)
+        x = self.out_resblock(x, t)
 
         return self.out_proj(x)
 
@@ -368,7 +419,7 @@ if __name__ == "__main__":
     print(f"Sinusoal encoding shape : {time_emb.shape}")
 
 
-    network = AttenionFiLMResUNet(
+    network = AttentionFiLMResUNet(
                     in_channels=3, 
                     out_channels=3,
                     initial_channels=64,

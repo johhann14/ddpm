@@ -101,6 +101,8 @@ class Trainer:
         
         self.step = 0
 
+        self.best_val_loss = float("inf")
+
     def configure_optimizers(self):
         optimizer = torch.optim.Adam(
             params=self.model.parameters(),
@@ -142,7 +144,7 @@ class Trainer:
 
             loss_acc += loss.item()
             n+=1
-            pbar.set_postfix({"Loss": {loss_acc/n}})
+            pbar.set_postfix({"Loss": f"{loss_acc/n:.5f}"})
         return {
                     "tr_loss": loss_acc/n
         }
@@ -164,7 +166,7 @@ class Trainer:
             loss = self.model(x)
             loss_acc += loss.item()
             n+=1
-            pbar.set_postfix({"Loss": {loss_acc/n}})
+            pbar.set_postfix({"Loss": f"{loss_acc/n:.5f}"})
 
         return {
                     "val_loss": loss_acc/n
@@ -190,13 +192,24 @@ class Trainer:
 
         self.logger.plot_png()
 
-        if (self.step+1) % 20 == 0:
+        if (self.step+1) % 50 == 0:
             self.logger.save_checkpoint(
                         model_state_dict=self.model.state_dict(),
                         ema_state_dict=self.ema.state_dict(),
                         optimizer_state_dict=self.optimizer.state_dict(),
                         epoch=self.step,
-                        mode='latest'
+                        # mode='latest
+                        mode=f'epoch{self.step + 1:04d}',
+            )
+
+        if val_loss < self.best_val_loss:
+            self.best_val_loss = val_loss
+            self.logger.save_checkpoint(
+                        model_state_dict=self.model.state_dict(),
+                        ema_state_dict=self.ema.state_dict(),
+                        optimizer_state_dict=self.optimizer.state_dict(),
+                        epoch=self.step,
+                        mode='best'
             )
         self.step+=1
 
@@ -262,6 +275,13 @@ if __name__ == "__main__":
     model_cfg = cfg.model
     logger_cfg = cfg.logger
 
+    from ddpm.models.modules import Attend_sdpa, Attend_flashTriton, Attend
+    attention_map = {
+        "sdpa": Attend_sdpa,
+        "naive": Attend,
+        "flashTriton": Attend_flashTriton,
+    }
+
     with CustomLogger(
             logging=logger_cfg.logging,
             dataset_name=logger_cfg.dataset_name,
@@ -273,7 +293,10 @@ if __name__ == "__main__":
         model = DiffusionModel(
                     T=model_cfg.diffusion_steps, 
                     in_channels=model_cfg.in_channels, 
-                    in_size=tuple(model_cfg.in_size)
+                    in_size=tuple(model_cfg.in_size),
+                    attention_cl=attention_map[model_cfg.attention_cl],
+                    attention_resolutions=tuple(model_cfg.attention_resolutions),
+
         )
 
         # Trainer init
@@ -295,6 +318,13 @@ if __name__ == "__main__":
                             )
 
         lg.log_params(cfg)
+        lg.log_info(
+            {"n_parameters": trainer.count_parameters(),
+             "steps_per_epoch:": len(tr_loader),
+             "total_steps": len(tr_loader) * train_cfg.num_epochs, 
+             
+            }
+        )
         trainer.train(train_loader=tr_loader, val_loader=val_loader)
 
     

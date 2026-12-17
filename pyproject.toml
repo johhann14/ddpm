@@ -20,6 +20,7 @@ dependencies = [
     "loguru==0.7.3",
     "tqdm==4.70.1",
     "omegaconf==2.4.0",
+    "pytorch-fid==0.3.0",
 ]
 readme="README.md"
 

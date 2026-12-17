@@ -11,6 +11,8 @@ data:
   num_channels: 3
   num_workers: 4
   max_samples: null
+  seed: 42
+  batch_size: 16
 
 
 model:
@@ -21,6 +23,8 @@ model:
   base_channels: 64
   dim_mults: [1, 2, 4, 8]
   groups: 8
+  # attend: sdpa, naive, triton
+  attend: sdpa
 
 #omega conf load correctly scientific notation numbers
 training:

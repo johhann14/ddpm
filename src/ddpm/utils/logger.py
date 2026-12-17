@@ -126,6 +126,15 @@ class CustomLogger:
         if self.use_mlflow:
             mlflow.log_params(cfg_unwrap)
 
+    def log_info(self, infos: dict):
+        import json
+        with open(self.run_dir / "info.json", "w") as f:
+            json.dump(infos, f, indent=4)
+        if self.use_mlflow:
+            mlflow.log_params(infos)
+
+
+
     def __enter__(self):
         if self.logging:
             os.makedirs(f"{self.run_dir}/plots")

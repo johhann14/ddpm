@@ -32,8 +32,9 @@ class DatasetWrapper(Dataset):
         # if self.dataset[dataset_name]['padding']:
             
         #     #@todo
-        
-        t = transforms.Compose([transforms.ToTensor()]) # transforms.toTensor already range from 0 to 1
+        t = transforms.Compose([transforms.ToTensor()])             
+        if train_bool:
+            t = transforms.Compose([transforms.ToTensor(), transforms.RandomHorizontalFlip()]) # transforms.toTensor already range from 0 to 1
         self.dataset = dataset_cfg[dataset_name]['cl'](
                             root=DATA_DIR,
                             train=train_bool,

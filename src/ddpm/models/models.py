@@ -9,7 +9,7 @@ Author: joh
 import torch.nn as nn
 import torch
 
-from ddpm.models.modules import AttenionFiLMResUNet
+from ddpm.models.modules import AttentionFiLMResUNet
 import torch.nn.functional as F
 from einops import rearrange
 nn_cfg = {
@@ -18,16 +18,18 @@ nn_cfg = {
 
 
 class DiffusionModel(nn.Module):
-    def __init__(self, T, in_channels, in_size):
+    def __init__(self, T, in_channels, in_size, attention_cl, attention_resolutions):
         super().__init__()
         self.T = T
-        self.network = AttenionFiLMResUNet(
+        self.network = AttentionFiLMResUNet(
                             in_channels=in_channels,
                             out_channels=in_channels,
                             initial_channels=64,
                             base_channels=64,
                             dim_mults=(1, 2, 4, 8),
-                            groups=8
+                            groups=8,
+                            attention_cl=attention_cl,
+                            attention_resolutions=attention_resolutions,
         )
 
 

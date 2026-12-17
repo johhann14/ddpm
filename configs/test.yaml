@@ -1,6 +1,6 @@
 experiment:
-  name: azerty
-  description: baaseline
+  name: test_baseline
+  description: test run baseline after major bug fix
   seed: 42
   tags: []
 
@@ -10,7 +10,9 @@ data:
   img_size: [32,32]
   num_channels: 3
   num_workers: 4
-  max_samples: 50
+  max_samples: 200
+  seed: ${experiment.seed}
+  batch_size: 128
 
 
 model:
@@ -21,11 +23,13 @@ model:
   base_channels: 64
   dim_mults: [1, 2, 4, 8]
   groups: 8
+  attention_cl: sdpa
+  attention_resolutions: [16]
 
 #omega conf load correctly scientific notation numbers
 training:
 
-  batch_size: 16
+  batch_size: ${data.batch_size}
   lr: 2e-4
   adam_betas: [0.9, 0.999]
   num_epochs: 10
