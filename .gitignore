@@ -18,5 +18,8 @@ configs/*
 experiments/*
 !experiments/.gitkeep
 
+registry/*
+!registry/.gitkeep
+
 mlflow.db
 mlruns/
