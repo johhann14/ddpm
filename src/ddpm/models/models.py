@@ -84,9 +84,9 @@ class DiffusionModel(nn.Module):
 
 
     @torch.no_grad
-    def sampling(self, x, t):
+    def sampling(self, x, t, generator=None):
         if t > 0:
-            z = torch.randn_like(x)
+            z = torch.randn_like(x, generator=generator)
         else:
             z = 0
 

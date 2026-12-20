@@ -6,7 +6,6 @@ Creation date: 2026-10-20 17:58:27
 Author: joh
 """
 
-from ddpm.models.models import DiffusionModel
 import torch.nn as nn
 import torch 
 from omegaconf import OmegaConf
@@ -17,81 +16,131 @@ from typing import Union
 import os
 import argparse
 from tqdm import tqdm
+import random
+import numpy as np
+
+from ddpm.models.models import DiffusionModel
+from ddpm.models.modules import Attend_sdpa, Attend_flashTriton, Attend
+
+ATTENTION_CLASSES = {
+        "sdpa": Attend_sdpa,
+        "naive": Attend,
+        "flashTriton": Attend_flashTriton,
+    }
+
+
+def set_seed(seed: int, deterministic: bool = False) -> None:
+    os.environ["PYTHONHASHSEED"] = str(seed)
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed(seed)
+
+    if deterministic:
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        torch.use_deterministic_algorithms(True, warn_only=True)
+
+
+
 
 class InferenceEngine():
 
     def __init__(
             self,
-            run_folder: str,
-            mode: str,
+            model,
+            cfg,
             device,
-            weights: str = "ema",
     ):
+        self.model = model
         self.device = device
-        self.run_folder = run_folder
-        self.mode = mode
-        self.weights = weights
-        self.init()
+        self.timesteps = cfg.model.diffusion_steps
 
-    def init(
-            self,
+    @classmethod
+    def from_run(
+            cls,
+            run_folder, 
+            mode,
+            device,
+            weights="ema"
     ):
-        checkpoint_file = f'{self.run_folder}/checkpoints/{self.mode}_model.pt'
-        checkpoint = torch.load(f=checkpoint_file, weights_only=False, map_location=self.device)
+        checkpoint_file = f'{run_folder}/checkpoints/{mode}_model.pt'
+        checkpoint = torch.load(f=checkpoint_file, weights_only=False, map_location=device)
 
-        cfg_file = f'{self.run_folder}/config.yaml'
+        cfg_file = f'{run_folder}/config.yaml'
         cfg = OmegaConf.load(cfg_file)
         model_cfg = cfg.model
         # ema or raw
 
-        if self.weights == "ema":
+        if weights == "ema":
             ema_state_dict = checkpoint['ema_state_dict']
             model_state_dict = {k.removeprefix("module."): v for k,v in ema_state_dict.items() if k != "n_averaged"}
 
         else:
             model_state_dict = checkpoint['model_state_dict']
         
-        from ddpm.models.modules import Attend_sdpa, Attend_flashTriton, Attend
-        attention_map = {
-               "sdpa": Attend_sdpa,
-               "naive": Attend,
-               "flashTriton": Attend_flashTriton,
-           }
+
        
         model = DiffusionModel(
                     T=model_cfg.diffusion_steps, 
                     in_channels=model_cfg.in_channels, 
                     in_size=tuple(model_cfg.in_size),
-                    attention_cl=attention_map[model_cfg.attention_cl],
+                    attention_cl=ATTENTION_CLASSES[model_cfg.attention_cl],
                     attention_resolutions=tuple(model_cfg.attention_resolutions)
         )
         # print(f"Model_state_dict de bug : {model_state_dict.keys()}")
         model.load_state_dict(state_dict=model_state_dict, strict=True)
-        self.timesteps = model_cfg.diffusion_steps
 
-        self.cfg = cfg
-        self.model = model.to(self.device)
+        model.to(device)
+        return cls(model, cfg, device)
+        # print(f"Model init!")
 
-        print(f"Model init!")
 
+    @classmethod
+    def from_artifact(cls, artifact_path, device):
+        cfg_file = f"{artifact_path}/config.yaml"
+        cfg = OmegaConf.load(cfg_file)
+
+        ckpt_file = f"{artifact_path}/weights.pt"
+
+        model_state_dict = torch.load(f=ckpt_file, weights_only=True, map_location=device)
+        model = DiffusionModel(
+            T=cfg.model.diffusion_steps,
+            in_channels=cfg.model.in_channels,
+            in_size=tuple(cfg.model.in_size),
+            attention_cl=ATTENTION_CLASSES[cfg.model.attention_cl],
+            attention_resolutions=tuple(cfg.model.attention_resolutions)
+        )
+        model.load_state_dict(state_dict=model_state_dict, strict=True)
+
+        model.to(device)
+
+        return cls(model, cfg, device)
 
     @staticmethod
     def to_img(x: torch.Tensor) -> torch.Tensor:
-        return (x.clamp(-1, 1) + 1) / 2 # [0, 1] -> 1,1
- 
+        return (x.clamp(-1, 1) + 1) / 2 # [-1, 1] -> [0, 1]
 
  
-    @torch.no_grad()
+    # @torch.no_grad()
+    @torch.inference_mode()
     def sample(
             self,
             shape,
             return_all_timesteps,
-            progress: bool = True
+            progress: bool = True,
+            seed: int | None = None,
     ):
         # print(f"Sampling....")
         self.model.eval()
-        bs = shape[0]
-        x = torch.randn(shape, device=self.device)
+        gen = None
+
+        if seed is not None:
+            gen = torch.Generator(device=self.device).manual_seed(seed)
+
+        x = torch.randn(shape, device=self.device, generator=gen)
 
         img_list = [x.cpu()] if return_all_timesteps else None
 
@@ -102,7 +151,7 @@ class InferenceEngine():
         )
         for t in pbar:
             # print(f"Timesteps: {t}")
-            x = self.model.sampling(x, t)
+            x = self.model.sampling(x, t, gen)
             if return_all_timesteps:
                 img_list.append(x.cpu())
 
