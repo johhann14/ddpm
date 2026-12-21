@@ -10,9 +10,10 @@ import torch
 import pytest
 from omegaconf import OmegaConf
 from ddpm.models.models import DiffusionModel
-
+from types import SimpleNamespace
 import numpy as np
 from ddpm.serving import app as app_module
+from ddpm.serving.app import load_from_mlflow
 from ddpm.serving import predictor
 from pathlib import Path
 
@@ -44,10 +45,24 @@ class FakePredictor:
         self.calls.append((inputs, params))
         return np.full((inputs["n_samples"], 32, 32, 3), 128, dtype=np.uint8)
 
+class FakeModel:
+
+    def __init__(self):
+        self.calls = []
+
+    def predict(self, model_input, params=None):
+        self.calls.append((model_input, params))
+        n = int(model_input['n_samples'].iloc[0])
+        return np.full((n, 32, 32, 3), 128, dtype=np.uint8)
+
+
+
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setattr(app_module, "DDPMPredictor", FakePredictor)
+    mv = SimpleNamespace(name="fake", version=1, run_id="abc123", tags={"weights": "ema", "epoch":"233"})
+    # monkeypatch.setattr(app_module, "DDPMPredictor", FakePredictor)
+    monkeypatch.setattr(app_module, "load_from_mlflow", lambda: (FakeModel(), mv))
     monkeypatch.setattr(app_module, "resolve", lambda uri, root: Path("fake/v1"))
 
     with TestClient(app_module.app) as c:

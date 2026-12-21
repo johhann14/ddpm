@@ -125,6 +125,7 @@ class CustomLogger:
         OmegaConf.save(cfg, f=f'{self.run_dir}/config.yaml', resolve=True)
         if self.use_mlflow:
             mlflow.log_params(cfg_unwrap)
+            mlflow.log_artifact(f'{self.run_dir}/config.yaml')
 
     def log_info(self, infos: dict):
         import json

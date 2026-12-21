@@ -20,8 +20,14 @@ def test_model_info(client):
     r = client.get("/model-info")
     assert r.status_code == 200
 
-    assert r.json()["meta"]["name"] == "fake"
-    assert r.json()["meta"]["version"] == "v1"
+    r_json = r.json()
+
+    assert r_json == {
+        "name": "fake",
+        "version": 1,
+        "run_id": "abc123",
+        "tags": {"weights": "ema", "epoch": "233"}
+    }
 
 
 
@@ -63,4 +69,19 @@ def test_generate_returns_valid_png(client):
 def test_generate_rejects_invalid_n_samples(client, n_samples):
     r = client.post("/generate", json={"n_samples": n_samples, "seed": 0})
     assert r.status_code == 422
-    assert client.app.state.predictor.calls == [] # dont even call the predict methods of the model
+    assert client.app.state.model.calls == [] # dont even call the predict methods of the model
+
+
+
+@pytest.mark.parametrize("seed", [0, 42, None])
+def test_generate_forwards_seed(client, seed):
+    r = client.post("/generate", json={"n_samples": 2, "seed": seed})
+    assert r.status_code == 200
+    data, params = client.app.state.model.calls[0]
+    assert int(data["n_samples"].iloc[0]) == 2
+    assert params == {"seed": seed}
+
+
+def test_generate_rejects_negative_seed(client):
+    r = client.post("/generate", json={"n_samples": 1, "seed": -5})
+    assert r.status_code == 422

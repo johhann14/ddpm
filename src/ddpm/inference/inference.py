@@ -57,6 +57,7 @@ class InferenceEngine():
         self.model = model
         self.device = device
         self.timesteps = cfg.model.diffusion_steps
+        self.cfg = cfg
 
     @classmethod
     def from_run(
@@ -123,7 +124,12 @@ class InferenceEngine():
     def to_img(x: torch.Tensor) -> torch.Tensor:
         return (x.clamp(-1, 1) + 1) / 2 # [-1, 1] -> [0, 1]
 
- 
+    @property
+    def shape(self) -> tuple[int, int, int]:
+        H, W = tuple(self.cfg.model.in_size)
+        C = self.cfg.model.in_channels
+        return (C, H, W)
+
     # @torch.no_grad()
     @torch.inference_mode()
     def sample(

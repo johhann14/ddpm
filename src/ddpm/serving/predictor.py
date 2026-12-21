@@ -52,13 +52,12 @@ class DDPMPredictor(Predictor):
     def predict(self, inputs: dict, params: dict) -> np.ndarray:
         n_samples = inputs.get("n_samples", None)
         seed = params.get("seed", None)
-        H, W = tuple(self.meta["model"]["in_size"])
         if n_samples is None:
             raise ValueError(f"no n_samples in inputs")
 
         # tensor b,c,h,w
         images = self.engine.sample(
-            shape=(n_samples, 3, H, W),
+            shape=(n_samples, *self.engine.shape),
             return_all_timesteps=False,
             progress=False,
             seed=seed,

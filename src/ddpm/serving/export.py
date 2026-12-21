@@ -91,6 +91,21 @@ def write_meta(meta: dict, out_dir: Path) -> Path:
     path.write_text(json.dumps(meta, indent=2, ensure_ascii=False))
     return path
 
+
+def extract_state_dict(ckpt: dict, weights: str) -> dict:
+    if weights == "ema":
+        state_dict = ckpt["ema_state_dict"]
+        state_dict = {k.removeprefix("module."): v for k,v in state_dict.items() if k!= "n_averaged"}
+
+    elif weights == "raw":
+        state_dict = ckpt["model_state_dict"]
+
+    else:
+        raise ValueError(f"weights should be 'ema' or 'raw, received: {weights}")
+
+    return state_dict
+
+
 def register(run_dir: str, checkpoint_prefix: str, weights: str, name: str, version: str) -> None:
     artifact_path = REGISTRY_PATH / name / version 
     tmp_dir = REGISTRY_PATH / name / f"version_tmp"
@@ -102,16 +117,7 @@ def register(run_dir: str, checkpoint_prefix: str, weights: str, name: str, vers
     ckpt_file = f"{run_dir}/checkpoints/{checkpoint_prefix}_model.pt"
 
     ckpt = torch.load(ckpt_file, map_location='cpu', weights_only=True)
-
-    if weights == "ema":
-        state_dict = ckpt["ema_state_dict"]
-        state_dict = {k.removeprefix("module."): v for k,v in state_dict.items() if k!= "n_averaged"}
-
-    elif weights == "raw":
-        state_dict = ckpt["model_state_dict"]
-
-    else:
-        raise ValueError(f"weights should be 'ema' or 'raw, received: {weights}")
+    state_dict = extract_state_dict(ckpt, weights)
 
     weights_path = tmp_dir / "weights.pt"
     torch.save(state_dict, weights_path)
@@ -141,9 +147,9 @@ if __name__ == "__main__":
 
 
     run_dir = "/home/joh/Sync/pro/ddpm/experiments/CIFAR10/baseline_bs128_20261216-173252"
-    checkpoint_prefix = "best"
-    weights = "ema"
+    checkpoint_prefix = "latest"
+    weights = "raw"
     name = "ddpm-cifar10"
-    version= "v1"
+    version= "v5"
     register(run_dir, checkpoint_prefix, weights, name, version)
 
