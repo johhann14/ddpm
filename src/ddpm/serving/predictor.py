@@ -27,42 +27,30 @@ class Predictor(ABC):
     def predict(self, inputs: Any, params: dict) -> Any: ...
 
 
-
 class DDPMPredictor(Predictor):
-    def load(self, artifact_path, device):
-        self.engine = InferenceEngine.from_artifact(artifact_path=artifact_path, device=device)
+    def load(self, artifact_path, device) -> None:
+        self.engine = InferenceEngine.from_artifact(
+                            artifact_path=artifact_path, 
+                            device=device
+        )
         self.meta = load_json(f"{artifact_path}/meta.json")
 
-
-    #     def sample(
-    #         self,
-    #         shape,
-    #         return_all_timesteps,
-    #         progress: bool = True
-    # ):
-
-
-#    def sample(
-#             self,
-#             shape,
-#             return_all_timesteps,
-#             progress: bool = True
-#     ):
-# shape: (n, 3, 32, 32)
     def predict(self, inputs: dict, params: dict) -> np.ndarray:
         n_samples = inputs.get("n_samples", None)
         seed = params.get("seed", None)
+
         if n_samples is None:
             raise ValueError(f"no n_samples in inputs")
 
-        # tensor b,c,h,w
+        # sampling
         images = self.engine.sample(
             shape=(n_samples, *self.engine.shape),
             return_all_timesteps=False,
             progress=False,
             seed=seed,
         )
-        images = self.engine.to_img(images) * 255
+        # [-1, 1] -> [0, 1] -> 255 -> B,H,W,C -> cpu -> numpy
+        images = self.engine.unnormalized(images) * 255
         images = images.round().to(torch.uint8)
         images = images.permute(0, 2, 3, 1).cpu().numpy() 
         return images

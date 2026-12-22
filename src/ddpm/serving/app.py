@@ -5,32 +5,30 @@
 Creation date: 2026-12-18 19:43:18
 Author: joh
 """
-from fastapi import FastAPI, HTTPException, Request
-import os
-from ddpm.serving.registry import resolve
-from pathlib import Path
-from contextlib import asynccontextmanager
-from loguru import logger
-import threading
-from ddpm.serving.predictor import DDPMPredictor, Predictor
-# from pydantic_settings import BaseSettings
-from pydantic import BaseModel
-from dataclasses import field, dataclass
-from pydantic import Field
-import time
-import numpy as np
-import mlflow
-from PIL import Image
 import base64
 import io
-from mlflow import MlflowClient
-from ddpm.serving.mlflow_wrapper import DDPMPyFunc
-from mlflow.pyfunc import PythonModel
 import pandas as pd
+import os
+import time
+from pathlib import Path
+from PIL import Image
+from loguru import logger
+
+import numpy as np
+
+import mlflow
+from mlflow import MlflowClient
+from mlflow.pyfunc import PythonModel
+
+from contextlib import asynccontextmanager
+import threading
+
+from fastapi import FastAPI, HTTPException, Request
+from pydantic import BaseModel
+from pydantic import Field
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-
 MODEL_URI = os.environ.get("MODEL_URI", "ddpm-cifar10@test")
 REGISTRY_ROOT = Path(os.environ.get("REGISTRY_ROOT","registry")) 
 DEVICE = os.environ.get("DEVICE", "cuda")
@@ -41,14 +39,6 @@ MODEL_ALIAS = os.environ.get("MODEL_ALIAS", "test")
 
 
 
-
-
-
-
-# class ModelInfo(BaseModel): 
-#     uri: str
-#     path: str
-#     meta: dict
 class ModelInfo(BaseModel): 
     name: str
     version: int
@@ -68,16 +58,9 @@ class GenerateResponse(BaseModel):
     images: list[str]
 
 
-# class Settings(BaseSettings):
-#     model_uri:str
-
-
-
 def ndarry_to_base64(inp: np.ndarray):
     img = Image.fromarray(inp)
-    # buffer = np.ascontiguousarray
     buffer = io.BytesIO() # object to have file in memory and keep info about shape, type of the data
-    # s = base64.b64encode(buffer.tobytes()).decode("ascii")
     img.save(buffer, format="PNG")
     return base64.b64encode(buffer.getvalue()).decode()
 
@@ -95,30 +78,13 @@ def load_from_mlflow():
     return model, mv
 
 
-
-
-# @asynccontextmanager
-# async def lifespan(app: FastAPI):
-#     # every thing before yield will happen before serv launch, and whats after will hapen after the serv closed
-#     predictor = DDPMPredictor()
-#     path = resolve(MODEL_URI, root=REGISTRY_ROOT)
-#     predictor.load(artifact_path=path, device=DEVICE)
-#     app.state.predictor = predictor
-#     app.state.model_path = path
-#     app.state.gpu_lock = threading.Lock()
-#     logger.info(f"Predictor ready! {predictor.meta['name']} {predictor.meta['version']}")
-#     yield
-
-#     logger.info(f"Server closed")
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # every thing before yield will happen before serv launch, and whats after will hapen after the serv closed
     model, mv = load_from_mlflow()
     app.state.model =  model
     app.state.model_version = mv
     app.state.gpu_lock = threading.Lock()
-    logger.info(f"Predictor ready! {mv.name} v{mv.version} on {DEVICE}")
+    logger.info(f"Model ready! {mv.name} v{mv.version} on {DEVICE}")
     yield
 
     logger.info(f"Server closed")
@@ -126,8 +92,6 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
-
-
 
 
 @app.get("/")
@@ -143,22 +107,7 @@ def health(request: Request):
     }
     return d
 
-@app.get("/items/{item_id}")
-def read_item(item_id: int, q: str | None = None):
-    return {"item_id": item_id, "q": q}
 
-
-
-# @app.get("/model-info", response_model=ModelInfo)
-# def model_info(request: Request):
-#     model_path = request.app.state.model_path
-#     meta = request.app.state.predictor.meta
-
-#     return ModelInfo(
-#         uri=MODEL_URI,
-#         path = str(model_path),
-#         meta=meta
-#     )
 @app.get("/model-info", response_model=ModelInfo)
 def model_info(request: Request):
     mv = request.app.state.model_version
@@ -168,7 +117,6 @@ def model_info(request: Request):
         run_id = mv.run_id, tags=mv.tags
     )
 
-
 @app.post("/generate", response_model=GenerateResponse)
 def generate(req: GenerateRequest, request: Request):
     print(f"DEVICE : {DEVICE}")
@@ -176,21 +124,15 @@ def generate(req: GenerateRequest, request: Request):
     t0 = time.perf_counter()
     try:
         with request.app.state.gpu_lock:
-            inputs = {
-                "n_samples": req.n_samples,
-            }
-            params = {
-                "seed": req.seed,
-            }
-            # images = model.predict(inputs=inputs, params=params)
+            # model is a PyModel, predict expects a dataframe as model_inputs
             images = model.predict(
-                pd.DataFrame({"n_samples": [req.n_samples]}),
-                {"seed": req.seed}
+                        pd.DataFrame({"n_samples": [req.n_samples]}),
+                        {"seed": req.seed}
             )
+    
     except Exception as e:
         logger.exception(f"Error during generation")
         raise HTTPException(status_code=500, detail=str(e))
-
 
     duration = time.perf_counter() - t0
     mv = request.app.state.model_version
@@ -198,8 +140,8 @@ def generate(req: GenerateRequest, request: Request):
 
     s = [ndarry_to_base64(img) for img in images]
     return GenerateResponse(
-        model_version=mv.version,
-        seed=req.seed,
-        duration_s=duration,
-        images=s
+                model_version=mv.version,
+                seed=req.seed,
+                duration_s=duration,
+                images=s
     )

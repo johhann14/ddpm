@@ -6,12 +6,10 @@ Creation date: 2026-12-18 20:11:57
 Author: joh
 """
 
-
 from pathlib import Path
 import os
 import json
 REGISTRY_ROOT = Path(__file__).parents[3] /  "registry"
-
 
 
 def load_aliases(name: str, root: Path = REGISTRY_ROOT) -> dict[str, int]:
