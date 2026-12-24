@@ -13,7 +13,7 @@ import torch
 import numpy as np
 
 from ddpm.inference.inference import InferenceEngine
-
+from ddpm.utils.utils import unnormalized, to_numpy_uint8
 def load_json(json_path: Path | str):
     json_path = Path(json_path)
     return json.loads(json_path.read_text())
@@ -50,9 +50,7 @@ class DDPMPredictor(Predictor):
             seed=seed,
         )
         # [-1, 1] -> [0, 1] -> 255 -> B,H,W,C -> cpu -> numpy
-        images = self.engine.unnormalized(images) * 255
-        images = images.round().to(torch.uint8)
-        images = images.permute(0, 2, 3, 1).cpu().numpy() 
+        images = to_numpy_uint8(unnormalized(images))
         return images
 
 

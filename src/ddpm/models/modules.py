@@ -12,8 +12,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 from einops import rearrange
 from einops.layers.torch import Rearrange
-from ddpm.models.triton_attention import TritonAttention
 
+try:
+    from ddpm.models.triton_attention import TritonAttention
+except ImportError:
+    pass
 
 class Block(nn.Module):
     def __init__(self, in_channels, out_channels, groups, dropout=0.0):
@@ -156,6 +159,14 @@ class Attend_flashTriton(nn.Module):
 
 
     def forward(self, q, k , v):
+        try:
+            from ddpm.models.triton_attention import TritonAttention
+        except ImportError as exc:
+            raise RuntimeError(
+                "TritonAttention is unavailable (likely CPU-only PyTorch). "
+                "Use SDPA/eager attention or run on a CUDA environment with triton."
+            ) from exc
+        
         return TritonAttention.apply(q, k, v, False, q.shape[-1] ** 0.5)
 class RMSNorm(nn.Module):
     def __init__(self, dim):

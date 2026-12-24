@@ -8,12 +8,14 @@ Author: joh
 
 import argparse
 from pathlib import Path
+import os
 
 import mlflow
 from mlflow import MlflowClient
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 NAME = "ddpm-cifar10"
+MLFLOW_TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
 
 
 if __name__ == "__main__":
@@ -24,7 +26,7 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    mlflow.set_tracking_uri(uri=f"sqlite:///{PROJECT_ROOT}/mlflow.db")
+    mlflow.set_tracking_uri(uri=MLFLOW_TRACKING_URI)
     client = MlflowClient()
 
     client.set_registered_model_alias(name=args.name, alias=args.a, version=args.v)

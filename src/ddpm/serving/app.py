@@ -26,7 +26,7 @@ import threading
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 from pydantic import Field
-
+from ddpm.serving.mlflow_wrapper import DDPMInput
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 MODEL_URI = os.environ.get("MODEL_URI", "ddpm-cifar10@test")
@@ -37,7 +37,7 @@ MLFLOW_TRACKING_URI = os.environ.get('MLFLOW_TRACKING_URI', f"sqlite:///{PROJECT
 MODEL_NAME = os.environ.get("MODEL_NAME", "ddpm-cifar10")
 MODEL_ALIAS = os.environ.get("MODEL_ALIAS", "test")
 
-
+print(f"MLFLOW_TRACKING_URI: {MLFLOW_TRACKING_URI}",flush=True)
 
 class ModelInfo(BaseModel): 
     name: str
@@ -60,7 +60,7 @@ class GenerateResponse(BaseModel):
 
 def ndarry_to_base64(inp: np.ndarray):
     img = Image.fromarray(inp)
-    buffer = io.BytesIO() # object to have file in memory and keep info about shape, type of the data
+    buffer =    io.BytesIO() # object to have file in memory and keep info about shape, type of the data
     img.save(buffer, format="PNG")
     return base64.b64encode(buffer.getvalue()).decode()
 
@@ -119,16 +119,14 @@ def model_info(request: Request):
 
 @app.post("/generate", response_model=GenerateResponse)
 def generate(req: GenerateRequest, request: Request):
+    ddpm_input = DDPMInput(n_samples=req.n_samples, seed=req.seed)
     print(f"DEVICE : {DEVICE}")
     model: PythonModel = request.app.state.model
     t0 = time.perf_counter()
     try:
         with request.app.state.gpu_lock:
             # model is a PyModel, predict expects a dataframe as model_inputs
-            images = model.predict(
-                        pd.DataFrame({"n_samples": [req.n_samples]}),
-                        {"seed": req.seed}
-            )
+            images = model.predict([ddpm_input])
     
     except Exception as e:
         logger.exception(f"Error during generation")

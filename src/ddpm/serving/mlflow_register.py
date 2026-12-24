@@ -9,6 +9,7 @@ import tempfile
 import shutil
 import json
 import argparse
+import os
 from pathlib import Path
 from typing import Union, Any
 
@@ -27,22 +28,28 @@ from ddpm.serving.mlflow_wrapper import DDPMPyFunc
 from ddpm.serving.export import extract_state_dict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-REGISTERED_MODEL_NAME = "ddpm-cifar10"
-
+DEFAULT_REGISTERED_MODEL_NAME = "ddpm-cifar10"
+MLFLOW_TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
 
 def register_from_local_artifact(artifact_dir: Union[str, Path], run_id: str, name: str, registered_model_name: str) -> Any:
     # type exmaple but also default value!!!!!!
-    signature = infer_signature(
-        pd.DataFrame({"n_samples": [4]}),
-        np.zeros((4, 32, 32, 3), dtype=np.uint8),
-        params={"seed": -1}, # ?
-    )
+    # signature = infer_signature(
+    #     pd.DataFrame({"n_samples": [4]}),
+    #     np.zeros((4, 32, 32, 3), dtype=np.uint8),
+    #     params={"seed": -1}, # ?
+    # )
+    # signature = infer_signature(
+    #     [{"n_samples": 4}],
+    #     np.zeros((4, 32, 32, 3), dtype=np.uint8),
+    #     params={"seed": -1}, # ?
+    # )
     with mlflow.start_run(run_id=run_id):
         info = mlflow.pyfunc.log_model(
             name=name,
             python_model=DDPMPyFunc(),
             artifacts={"model_dir": str(artifact_dir)},
-            signature=signature,
+            # signature=signature,
+            # mlflow will build the signature from the hints
             pip_requirements=["torch==2.14.1", "omegaconf==2.4.0", "einops==0.8.2"],
             registered_model_name=registered_model_name,
             model_config={"device": "cpu"}, # !!!! need to declare it otherwise when loading, it will not retrive even if i pu model_config in params
@@ -109,8 +116,8 @@ if __name__ == "__main__":
     parser.add_argument("--registered_model_name", type=str, required=True, help="Name of the registered model")
     args = parser.parse_args()
 
-    mlflow.set_tracking_uri(uri=f"sqlite:///{PROJECT_ROOT}/mlflow.db")
-    client = MlflowClient()
+    mlflow.set_tracking_uri(uri=MLFLOW_TRACKING_URI)
+    # client = MlflowClient()
 
 
     # client.log_artifact(run_id=run_id, local_path="/home/joh/Sync/pro/ddpm/registry/CIFAR10_ddpm/v1/config.yaml")
