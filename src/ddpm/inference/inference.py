@@ -6,7 +6,6 @@ Creation date: 2026-10-20 17:58:27
 Author: joh
 """
 
-from ddpm.models.models import DiffusionModel
 import torch.nn as nn
 import torch 
 from omegaconf import OmegaConf
@@ -17,81 +16,133 @@ from typing import Union
 import os
 import argparse
 from tqdm import tqdm
+import random
+import numpy as np
+
+from ddpm.models.models import DiffusionModel
+from ddpm.models.modules import AttendSDPA, AttendFlashTriton, Attend
+from ddpm.utils.utils import unnormalized, to_numpy_uint8, save_final_images
+from ddpm.config import ModelConfig, load_dict_from_yaml
+
+
+def set_seed(seed: int, deterministic: bool = False) -> None:
+    os.environ["PYTHONHASHSEED"] = str(seed)
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed(seed)
+
+    if deterministic:
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        torch.use_deterministic_algorithms(True, warn_only=True)
+
+
+
 
 class InferenceEngine():
 
     def __init__(
             self,
-            run_folder: str,
-            mode: str,
-            device,
-            weights: str = "ema",
+            model: DiffusionModel,
+            cfg: ModelConfig,
+            device: str,
     ):
+        self.model = model
         self.device = device
-        self.run_folder = run_folder
-        self.mode = mode
-        self.weights = weights
-        self.init()
+        self.timesteps = cfg.model.diffusion_steps
+        self.cfg: ModelConfig = cfg
 
-    def init(
-            self,
+    @classmethod
+    def from_run(
+            cls,
+            run_folder, 
+            mode,
+            device,
+            weights="ema"
     ):
-        checkpoint_file = f'{self.run_folder}/checkpoints/{self.mode}_model.pt'
-        checkpoint = torch.load(f=checkpoint_file, weights_only=False, map_location=self.device)
+        checkpoint_file = f'{run_folder}/checkpoints/{mode}_model.pt'
+        checkpoint = torch.load(f=checkpoint_file, weights_only=False, map_location=device)
 
-        cfg_file = f'{self.run_folder}/config.yaml'
+        cfg_file = f'{run_folder}/config.yaml'
         cfg = OmegaConf.load(cfg_file)
-        model_cfg = cfg.model
+        dict_cfg = load_dict_from_yaml(cfg_file)
+        model_cfg = ModelConfig.model_validate(dict_cfg["model"])
         # ema or raw
 
-        if self.weights == "ema":
+        if weights == "ema":
             ema_state_dict = checkpoint['ema_state_dict']
             model_state_dict = {k.removeprefix("module."): v for k,v in ema_state_dict.items() if k != "n_averaged"}
 
         else:
             model_state_dict = checkpoint['model_state_dict']
         
-        from ddpm.models.modules import Attend_sdpa, Attend_flashTriton, Attend
-        attention_map = {
-               "sdpa": Attend_sdpa,
-               "naive": Attend,
-               "flashTriton": Attend_flashTriton,
-           }
+
        
         model = DiffusionModel(
-                    T=model_cfg.diffusion_steps, 
+                    diffusion_steps=model_cfg.diffusion_steps, 
                     in_channels=model_cfg.in_channels, 
-                    in_size=tuple(model_cfg.in_size),
-                    attention_cl=attention_map[model_cfg.attention_cl],
-                    attention_resolutions=tuple(model_cfg.attention_resolutions)
+                    in_size=model_cfg.in_size,
+                    attend_kind=model_cfg.attend_kind,
+                    attention_res=model_cfg.attention_res,
         )
         # print(f"Model_state_dict de bug : {model_state_dict.keys()}")
         model.load_state_dict(state_dict=model_state_dict, strict=True)
-        self.timesteps = model_cfg.diffusion_steps
 
-        self.cfg = cfg
-        self.model = model.to(self.device)
-
-        print(f"Model init!")
+        model.to(device)
+        return cls(model, cfg, device)
+        # print(f"Model init!")
 
 
-    @staticmethod
-    def to_img(x: torch.Tensor) -> torch.Tensor:
-        return (x.clamp(-1, 1) + 1) / 2 # [0, 1] -> 1,1
- 
+    @classmethod
+    def from_artifact(cls, artifact_path, device):
+        cfg_file = f"{artifact_path}/config.yaml"
+        cfg = OmegaConf.load(cfg_file)
+        dict_cfg = load_dict_from_yaml(cfg_file)
+        model_cfg = ModelConfig.model_validate(dict_cfg["model"])
+        ckpt_file = f"{artifact_path}/weights.pt"
 
- 
-    @torch.no_grad()
+        model_state_dict = torch.load(f=ckpt_file, weights_only=True, map_location=device)
+        model = DiffusionModel(
+                            diffusion_steps=model_cfg.diffusion_steps, 
+                            in_channels=model_cfg.in_channels, 
+                            in_size=model_cfg.in_size,
+                            attend_kind=model_cfg.attend_kind,
+                            attention_res=model_cfg.attention_res,
+                )
+        model.load_state_dict(state_dict=model_state_dict, strict=True)
+
+        model.to(device)
+
+        return cls(model, cfg, device)
+
+    @property
+    def shape(self) -> tuple[int, int, int]:
+        H, W = tuple(self.cfg.in_size)
+        C = self.cfg.in_channels
+        return (C, H, W)
+
+
+
+    # @torch.no_grad()
+    @torch.inference_mode()
     def sample(
             self,
             shape,
             return_all_timesteps,
-            progress: bool = True
+            progress: bool = True,
+            seed: int | None = None,
     ):
         # print(f"Sampling....")
         self.model.eval()
-        bs = shape[0]
-        x = torch.randn(shape, device=self.device)
+        gen = None
+
+        if seed is not None:
+            gen = torch.Generator(device=self.device).manual_seed(seed)
+
+        x = torch.randn(shape, device=self.device, generator=gen)
 
         img_list = [x.cpu()] if return_all_timesteps else None
 
@@ -102,7 +153,7 @@ class InferenceEngine():
         )
         for t in pbar:
             # print(f"Timesteps: {t}")
-            x = self.model.sampling(x, t)
+            x = self.model.sampling(x, t, gen)
             if return_all_timesteps:
                 img_list.append(x.cpu())
 
@@ -111,71 +162,7 @@ class InferenceEngine():
         return x
 
 
-    def save_final_images(
-            self,
-            x: torch.Tensor,
-            start_idx: int = 0, 
-            folder: str | None = None,
-    ):
-        final_images_folder = folder or f'{self.run_folder}/samples/final_images'
-        os.makedirs(final_images_folder, exist_ok=True)
-
-        imgs = self.to_img(x.detach())
-        for i, img in enumerate(imgs):
-            save_image(img, f"{final_images_folder}/{start_idx + i:05d}.png")
-
-        # save_image(imgs, f'{self.run_folder}/samples/grid.png', nrow=4, padding=2)
-
-
-    def make_gif(
-            self,
-            img_lists: torch.Tensor,
-            gif_shape,
-            duration_ms,
-            hold_final_ms,
-            file_name,
-    ):
-
-        rows, cols = gif_shape
-        sample_batch_size = rows * cols
-
-        L = []
-
-        for img in img_lists:
-            img = img.detach().cpu().clamp(-1, 1) 
-            img = (img + 1) / 2.
-
-            inp = img[: sample_batch_size]
-
-            grid_tensor = make_grid(inp, nrow=cols, padding=2, normalize=False)
-
-            grid_numpy = (grid_tensor.permute(1, 2, 0).numpy() * 255).astype("uint8")
-
-            if grid_numpy.shape[2] == 1:
-                grid_numpy = grid_numpy.squeeze(2)
-
-            L.append(Image.fromarray(grid_numpy))
-
-        cut = int(0.7 * len(L))
-        frames = L[:cut:100] + L[cut::5]
-        if frames[-1] is not L[-1]:
-            frames.append(L[-1])
-
-        durations = [duration_ms] * (len(frames) - 1) + [hold_final_ms]
-        samples_dir = f'{self.run_folder}/samples'
-
-        frames[0].save(
-            f"{samples_dir}/{file_name}",
-            save_all=True,
-            append_images=frames[1:],
-            duration=durations,
-            loop=0
-        )
-
-        # print(f"GIF created!")
-            
-
-        
+    
     def generate_to_folder(
             self,
             n_samples: int = 50000,
@@ -186,8 +173,8 @@ class InferenceEngine():
         out_dir = out_dir or f'{self.run_folder}/samples/fid_{self.mode}_{self.weights}'
         os.makedirs(out_dir, exist_ok=True)
 
-        C = self.cfg.model.in_channels
-        H, W = tuple(self.cfg.model.in_size)
+        C = self.cfg.in_channels
+        H, W = tuple(self.cfg.in_size)
 
         for start in tqdm(range(0, n_samples, bs), desc=f"Generating {n_samples}"):
             # 0, 256, 512, .... 49920 
@@ -196,46 +183,8 @@ class InferenceEngine():
             if os.path.exists(f'{out_dir}/{start + b - 1:05d}.png'):
                 continue
             x = self.sample(shape=(b, C, H, W), return_all_timesteps=False, progress=False)
-            self.save_final_images(x, start_idx=start, folder=out_dir)
+            save_final_images(x, folder=out_dir, start_idx=start)
 
 
 
-if __name__ == "__main__":
-
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--run_dir", help="trainer folder", type=str)
-    parser.add_argument("--mode", help='checkpoint mode', default='latest', type=str)
-    parser.add_argument("--device", help='device where to work on', default='cuda', type=str)
-
-    args = parser.parse_args()
-
-    # run_dir = "/home/joh/Sync/pro/ddpm/experiments/CIFAR10/baseline_bs32_epoch500_20261022-234515"
-    run_dir = args.run_dir
-    mode = args.mode
-    device = args.device
-
-    engine = InferenceEngine(run_folder=run_dir, mode=mode, device=device)
-    out = engine.sample(
-        shape=(16, 3, 32, 32),
-        return_all_timesteps=True
-    )
-    print(out.shape)
-    final_tensors = out[-1]
-    engine.save_final_images(final_tensors)
-    engine.make_gif(
-        img_lists=out,
-        gif_shape=(4,4),
-        duration_ms=50,
-        hold_final_ms=3000,
-        file_name="test.gif"
-    )
-
-    # engine.generate_to_folder(
-    #     n_samples=10000,
-    #     bs=64,
-    #     out_dir=None
-    # )
-
-#     save_image((out[-1].clamp(-1, 1) +1 )/2, fp="t.png", nrow=4)
-        
 

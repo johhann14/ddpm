@@ -5,6 +5,7 @@
 __pycache__/
 *.egg-info/
 .ipynb_checkpoints
+*.bak
 
 data/*
 !data/.gitkeep
@@ -18,5 +19,9 @@ configs/*
 experiments/*
 !experiments/.gitkeep
 
+registry/*
+!registry/.gitkeep
+
 mlflow.db
 mlruns/
+mlartifacts/

@@ -5,18 +5,28 @@
 Creation date: 2026-10-12 23:01:21
 Author: joh
 """
-
+from abc import ABC, abstractmethod
 import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from einops import rearrange
 from einops.layers.torch import Rearrange
-from ddpm.models.triton_attention import TritonAttention
+from typing import Any, Tuple
 
+try:
+    from ddpm.models.triton_attention import TritonAttention
+except ImportError:
+    pass
 
 class Block(nn.Module):
-    def __init__(self, in_channels, out_channels, groups, dropout=0.0):
+    def __init__(
+            self, 
+            in_channels: int, 
+            out_channels: int, 
+            groups: int, 
+            dropout: float =0.0
+    ) -> None:
         super().__init__()
         self.conv = nn.Conv2d(
                         in_channels=in_channels,
@@ -30,14 +40,18 @@ class Block(nn.Module):
         self.in_channels = in_channels
         self.dropout = nn.Dropout(p=dropout)    
 
-    def forward(self, x, film_modulation = None):
+    def forward(
+            self, 
+            x: torch.Tensor, 
+            film_modulation: Any = None
+    ) -> torch.Tensor:
         # B C H W
         # film = gamma, beta for modulation
         assert x.shape[1] == self.in_channels, f"Missmatch channel : got {x.shape}, expected : {self.in_channels}"
         out = self.conv(x)
         out = self.norm(out)
 
-        if film_modulation:
+        if film_modulation is not None:
             gamma, beta = film_modulation
             # gamma size b, out_channels, 1, 1 -> broadcast 
             # +1 bc normal init? 
@@ -51,7 +65,14 @@ class Block(nn.Module):
 
 class ResBlock(nn.Module):
     # B1, B2, res connection
-    def __init__(self, in_channels, out_channels, groups, time_emb_dim, dropout=0.0):
+    def __init__(
+            self, 
+            in_channels: int, 
+            out_channels: int, 
+            groups: int, 
+            time_emb_dim: int, 
+            dropout: float = 0.0,
+    ) -> None:
         super().__init__()
         self.b1 = Block(in_channels=in_channels, out_channels=out_channels, groups=groups, dropout=dropout)
         self.b2 = Block(in_channels=out_channels, out_channels=out_channels, groups=groups)
@@ -76,7 +97,11 @@ class ResBlock(nn.Module):
         
         self.time_emb_dim = time_emb_dim
 
-    def forward(self, x, time_emb = None):
+    def forward(
+            self, 
+            x: torch.Tensor, 
+            time_emb : torch.Tensor = None,
+    ) -> torch.Tensor:
         B, C, H, W = x.shape
         film_modulation = None
         if time_emb is not None and self.mlp is not None:
@@ -98,13 +123,39 @@ class ResBlock(nn.Module):
         return out + x
 
 
-class Attend(nn.Module):
-    def __init__(self, dropout=0.0):
+
+class BaseAttend(nn.Module):
+
+    def __init__(
+            self,
+            dropout: float = 0.0
+    ) -> None:
         super().__init__()
         self.dropout = dropout
         self.attn_dropout = nn.Dropout(dropout)
 
-    def forward(self, q, k, v):
+    def forward(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+    ) -> torch.Tensor:
+        raise NotImplementedError
+
+# return an instance
+def build_attend(kind: str, dropout: float = 0.0) -> BaseAttend:
+    if kind == "naive":
+        attend_cl = Attend
+    elif kind == "sdpa":
+        attend_cl = AttendSDPA
+    elif kind == "flash_triton":
+        attend_cl = AttendFlashTriton
+    else:
+        raise ValueError(f"Unknown attention kind")
+    return attend_cl(dropout)
+
+class Attend(BaseAttend):
+    def forward(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
         # compuite qkT -> softmax -> dot v
         # q : [B, num_heads, seq_len, hidden_dim]
 
@@ -128,13 +179,13 @@ class Attend(nn.Module):
 
         return o
 
-class Attend_sdpa(nn.Module):
-    def __init__(self, dropout=0.0):
-        super().__init__()
-        self.dropout = dropout
-        self.attn_dropout = nn.Dropout(dropout)
-
-    def forward(self, q, k, v):
+class   AttendSDPA(BaseAttend):
+    def forward(
+            self, 
+            q: torch.Tensor, 
+            k: torch.Tensor, 
+            v: torch.Tensor,
+    ) -> torch.Tensor :
         # compuite qkT -> softmax -> dot v
         # q : [B, num_heads, seq_len, hidden_dim]
 
@@ -145,35 +196,52 @@ class Attend_sdpa(nn.Module):
         # a @ b = torch.einsum(“ij,jk->ik”, A, B)
         # the sum is compute along the missing dim
 
+        # careful for reproductibility for dropout here
         return F.scaled_dot_product_attention(q, k, v, dropout_p=self.dropout if self.training else 0.0)
 
 
-class Attend_flashTriton(nn.Module):
-    def __init__(self, dropout=0.0):
-        super().__init__()
-        self.dropout = dropout
-        self.attn_dropout = nn.Dropout(dropout)
-
-
-    def forward(self, q, k , v):
-        return TritonAttention.apply(q, k, v, False, q.shape[-1] ** 0.5)
+class AttendFlashTriton(BaseAttend):
+    def forward(
+            self, 
+            q: torch.Tensor, 
+            k: torch.Tensor , 
+            v: torch.Tensor
+    ) -> torch.Tensor:
+        try:
+            from ddpm.models.triton_attention import TritonAttention
+        except ImportError as exc:
+            raise RuntimeError(
+                "TritonAttention is unavailable (likely CPU-only PyTorch). "
+                "Use SDPA/eager attention or run on a CUDA environment with triton."
+            ) from exc
+        
+        return TritonAttention.apply(q, k, v, False, q.shape[-1] ** -0.5)
+    
 class RMSNorm(nn.Module):
-    def __init__(self, dim):
+    def __init__(self, dim: int) -> None:
         super().__init__()
         self.g = nn.Parameter(torch.ones(1, dim, 1, 1))
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return F.normalize(x, dim = 1) * self.g * (x.shape[1] ** 0.5)
 
 
 class Attention(nn.Module):
-    def __init__(self, dim, heads=4, dim_head=32, attention_cl=Attend_sdpa, norm_cl=RMSNorm):
+    def __init__(
+            self, 
+            dim: int, 
+            heads: int = 4, 
+            dim_head: int = 32, 
+            attend_kind="sdpa",
+            norm_cl=RMSNorm,
+            dropout: float = 0.01,
+    ) -> None:
         super().__init__()
         self.heads = heads
         hidden_dim = dim_head * heads
 
         self.norm = norm_cl(dim)
-        self.attention = attention_cl()
+        self.attention = build_attend(attend_kind, dropout)
         # same as doing nn.Linear with Wq Wk Wv, bc kernel_size=1 so no spatial mixing and no bias
         # -> b, hidden_dim * 3, h, w
         self.to_qkv = nn.Conv2d(
@@ -186,7 +254,7 @@ class Attention(nn.Module):
         self.to_out = nn.Conv2d(hidden_dim, dim, 1)
 
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         b, c, h, w = x.shape
         x = self.norm(x)
         qkv = self.to_qkv(x)
@@ -212,11 +280,11 @@ class Attention(nn.Module):
 
 # sinusoidal positional embeds
 class SinusoidalPosEmb(nn.Module):
-    def __init__(self, dim):
+    def __init__(self, dim: int) -> None:
         super().__init__()
         self.dim = dim
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         # Original formula from "Attention is all you need": PE(pos, i) = func(pos / 10000^(i/dim))
         # The following positional encodings are evaluated in log space.
         # Input: (B). Output: (B, dim)
@@ -230,7 +298,7 @@ class SinusoidalPosEmb(nn.Module):
 
 
 #need to check why using that way
-def Downsample(dim, dim_out = None):
+def Downsample(dim: int , dim_out: int) -> nn.Sequential:
     return nn.Sequential(
         Rearrange('b c (h p1) (w p2) -> b (c p1 p2) h w', p1 = 2, p2 = 2),
         nn.Conv2d(dim * 4, dim_out, 1)
@@ -238,37 +306,38 @@ def Downsample(dim, dim_out = None):
 
 
 # same
-def Upsample(dim, dim_out = None):
+def Upsample(dim: int, dim_out: int) -> nn.Sequential:
     return nn.Sequential(
         nn.Upsample(scale_factor = 2, mode = 'nearest'),
         nn.Conv2d(dim, dim_out, 3, padding = 1)
     )
 
 class ResidualAttention(Attention):
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return super().forward(x) + x
 
 
 # Attention(dim=dim_in, heads=4, dim_head=32, attention_cl=attention_cl ,norm_cl=RMSNorm),
-def make_attention(img_size, stage, attention_resolutions, dim, heads, dim_head, attention_cl, norm_cl):
+def make_attention(img_size, stage, attention_resolutions, dim, heads, dim_head, attend_kind, norm_cl):
     res = img_size // (2**stage)
-    return ResidualAttention(dim=dim, heads=heads, dim_head=dim_head, attention_cl=attention_cl, norm_cl=norm_cl) if res in attention_resolutions else nn.Identity()  
+    return ResidualAttention(dim=dim, heads=heads, dim_head=dim_head, attend_kind=attend_kind, norm_cl=norm_cl) if res in attention_resolutions else nn.Identity()  
 
 class AttentionFiLMResUNet(nn.Module):
-
     def __init__(
             self,
-            in_channels,
-            out_channels, 
-            initial_channels,
-            base_channels,
-            dim_mults = (1, 2, 4, 8),
-            groups=8,
-            dropout=0.0,
-            attention_cl=Attend_sdpa,
+            in_channels: int,
+            out_channels: int, 
+            initial_channels: int,
+            base_channels: int,
+            dim_mults: Tuple[int] = (1, 2, 4, 8),
+            groups: int = 8,
+            dropout: float = 0.0,
+            attend_kind="sdpa",
             attention_resolutions=(16,),
-    ):
+    ) -> None:
         super().__init__()
+
+
         # print(f"atttt : {attention_cl}")
         self.in_proj = nn.Conv2d(
                             in_channels=in_channels,
@@ -323,7 +392,7 @@ class AttentionFiLMResUNet(nn.Module):
             self.encoder.append(nn.ModuleList([
                 ResBlock(in_channels=dim_in, out_channels=dim_in, groups=8, time_emb_dim=time_dim, dropout=dropout),
                 ResBlock(in_channels=dim_in, out_channels=dim_in, groups=8, time_emb_dim=time_dim, dropout=dropout),
-                make_attention(img_size=32, stage=i, attention_resolutions=attention_resolutions,dim=dim_in, heads=4, dim_head=32, attention_cl=attention_cl ,norm_cl=RMSNorm),
+                make_attention(img_size=32, stage=i, attention_resolutions=attention_resolutions,dim=dim_in, heads=4, dim_head=32, attend_kind=attend_kind ,norm_cl=RMSNorm),
                 Downsample(dim=dim_in, dim_out=dim_out) if not is_last else nn.Conv2d(dim_in, dim_out, 3, padding=1)
                 
             ]))
@@ -331,7 +400,7 @@ class AttentionFiLMResUNet(nn.Module):
 
         self.bottleneck.append(nn.ModuleList([
             ResBlock(dims_list[-1], dims_list[-1], groups=8, time_emb_dim=time_dim, dropout=dropout),
-            ResidualAttention(dims_list[-1], attention_cl=attention_cl),
+            ResidualAttention(dims_list[-1], attend_kind=attend_kind),
             ResBlock(dims_list[-1], dims_list[-1], groups=8, time_emb_dim=time_dim, dropout=dropout)
         ]))
 
@@ -342,13 +411,17 @@ class AttentionFiLMResUNet(nn.Module):
             self.decoder.append(nn.ModuleList([
                 ResBlock(in_channels=dim_out + dim_in, out_channels=dim_out, groups=8, time_emb_dim=time_dim, dropout=dropout),
                 ResBlock(in_channels=dim_out + dim_in, out_channels=dim_out, groups=8, time_emb_dim=time_dim, dropout=dropout),
-                make_attention(img_size=32, stage=len(in_out) - 1 - i, attention_resolutions=attention_resolutions,dim=dim_out, heads=4, dim_head=32, attention_cl=attention_cl ,norm_cl=RMSNorm),
+                make_attention(img_size=32, stage=len(in_out) - 1 - i, attention_resolutions=attention_resolutions,dim=dim_out, heads=4, dim_head=32, attend_kind=attend_kind ,norm_cl=RMSNorm),
                 Upsample(dim=dim_out, dim_out=dim_in) if not is_last else nn.Conv2d(dim_out, dim_in, 3, padding=1)
             ]))
 
 
 
-    def forward(self, x, t):
+    def forward(
+            self, 
+            x: torch.Tensor, 
+            t: torch.Tensor,
+    ) -> torch.Tensor:
 
         x = self.in_proj(x)
         r = x.clone()

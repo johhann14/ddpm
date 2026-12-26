@@ -20,7 +20,8 @@ from omegaconf import OmegaConf
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
-    
+MLFLOW_TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "http://localhost:5000")
+
 
 def _flatten(d, prefix=""):
     out = {}
@@ -58,11 +59,14 @@ class CustomLogger:
         # if use_mlflow:
         #     self.mlflow_setup()
         self.dataset_name = dataset_name
-
+        
     def mlflow_setup(self):
-        mlflow.set_tracking_uri(uri=f"sqlite:///{PROJECT_ROOT}/mlflow.db")
-        mlflow.set_experiment(f"{self.dataset_name}_ddpm")
-        mlflow.start_run(run_name=self.run_dir.name)
+        try:
+            mlflow.set_tracking_uri(uri=MLFLOW_TRACKING_URI)
+            mlflow.set_experiment(f"{self.dataset_name}_ddpm")
+            mlflow.start_run(run_name=self.run_dir.name)
+        except Exception as e:
+            logger.warning(f'Problem during mlflow setup {mlflow.get_tracking_uri() : {e} }')
 
     def log_key_value(self, key, value, epoch):
         self.trace[key].append(value)
@@ -125,6 +129,7 @@ class CustomLogger:
         OmegaConf.save(cfg, f=f'{self.run_dir}/config.yaml', resolve=True)
         if self.use_mlflow:
             mlflow.log_params(cfg_unwrap)
+            mlflow.log_artifact(f'{self.run_dir}/config.yaml')
 
     def log_info(self, infos: dict):
         import json

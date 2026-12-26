@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+Creation date: 2026-12-18 17:20:54
+Author: joh
+"""
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Any
+import json 
+import torch
+import numpy as np
+
+from ddpm.inference.inference import InferenceEngine
+from ddpm.utils.utils import unnormalized, to_numpy_uint8
+def load_json(json_path: Path | str):
+    json_path = Path(json_path)
+    return json.loads(json_path.read_text())
+
+
+class Predictor(ABC):
+    @abstractmethod
+    def load (self, artifact_path: Path, device:str) -> None: ...
+
+    @abstractmethod
+    def predict(self, inputs: Any, params: dict) -> Any: ...
+
+
+class DDPMPredictor(Predictor):
+    def load(self, artifact_path, device) -> None:
+        self.engine = InferenceEngine.from_artifact(
+                            artifact_path=artifact_path, 
+                            device=device
+        )
+        self.meta = load_json(f"{artifact_path}/meta.json")
+
+    def predict(self, inputs: dict, params: dict) -> np.ndarray:
+        n_samples = inputs.get("n_samples", None)
+        seed = params.get("seed", None)
+
+        if n_samples is None:
+            raise ValueError(f"no n_samples in inputs")
+
+        # sampling
+        images = self.engine.sample(
+            shape=(n_samples, *self.engine.shape),
+            return_all_timesteps=False,
+            progress=False,
+            seed=seed,
+        )
+        # [-1, 1] -> [0, 1] -> 255 -> B,H,W,C -> cpu -> numpy
+        images = to_numpy_uint8(unnormalized(images))
+        return images
+
+
+
+if __name__ == "__main__":
+    predictor = DDPMPredictor()
+    predictor.load(artifact_path="/home/joh/Sync/pro/ddpm/registry/ddpm-cifar10/v1", device="cpu")
+

@@ -9,7 +9,7 @@ Author: joh
 import pytest
 import torch
 
-from ddpm.models.modules import AttentionFiLMResUNet, Attend_sdpa, Attention
+from ddpm.models.modules import AttentionFiLMResUNet, AttendSDPA, Attention
 
 
 @pytest.mark.parametrize(
@@ -27,7 +27,7 @@ def test_attention_placement(resolutions, expected):
         base_channels=64, 
         dim_mults=(1, 2, 4, 8),
         groups=8,
-        attention_cl=Attend_sdpa,
+        attend_kind="sdpa",
         attention_resolutions=resolutions
     )
 

@@ -25,7 +25,14 @@ dependencies = [
 readme="README.md"
 
 [project.optional-dependencies]
-dev = ["pytest"]
+serve = [
+    "fastapi[standard]==0.143.2",
+    "pillow==12.3.0",
+    "pydantic==2.14.1",
+]
+dev = [
+    "pytest",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
