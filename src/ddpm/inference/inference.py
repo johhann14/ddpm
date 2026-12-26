@@ -20,14 +20,9 @@ import random
 import numpy as np
 
 from ddpm.models.models import DiffusionModel
-from ddpm.models.modules import Attend_sdpa, Attend_flashTriton, Attend
+from ddpm.models.modules import AttendSDPA, AttendFlashTriton, Attend
 from ddpm.utils.utils import unnormalized, to_numpy_uint8, save_final_images
-
-ATTENTION_CLASSES = {
-        "sdpa": Attend_sdpa,
-        "naive": Attend,
-        "flashTriton": Attend_flashTriton,
-    }
+from ddpm.config import ModelConfig, load_dict_from_yaml
 
 
 def set_seed(seed: int, deterministic: bool = False) -> None:
@@ -51,14 +46,14 @@ class InferenceEngine():
 
     def __init__(
             self,
-            model,
-            cfg,
-            device,
+            model: DiffusionModel,
+            cfg: ModelConfig,
+            device: str,
     ):
         self.model = model
         self.device = device
         self.timesteps = cfg.model.diffusion_steps
-        self.cfg = cfg
+        self.cfg: ModelConfig = cfg
 
     @classmethod
     def from_run(
@@ -73,7 +68,8 @@ class InferenceEngine():
 
         cfg_file = f'{run_folder}/config.yaml'
         cfg = OmegaConf.load(cfg_file)
-        model_cfg = cfg.model
+        dict_cfg = load_dict_from_yaml(cfg_file)
+        model_cfg = ModelConfig.model_validate(dict_cfg["model"])
         # ema or raw
 
         if weights == "ema":
@@ -86,11 +82,11 @@ class InferenceEngine():
 
        
         model = DiffusionModel(
-                    T=model_cfg.diffusion_steps, 
+                    diffusion_steps=model_cfg.diffusion_steps, 
                     in_channels=model_cfg.in_channels, 
-                    in_size=tuple(model_cfg.in_size),
-                    attention_cl=ATTENTION_CLASSES[model_cfg.attention_cl],
-                    attention_resolutions=tuple(model_cfg.attention_resolutions)
+                    in_size=model_cfg.in_size,
+                    attend_kind=model_cfg.attend_kind,
+                    attention_res=model_cfg.attention_res,
         )
         # print(f"Model_state_dict de bug : {model_state_dict.keys()}")
         model.load_state_dict(state_dict=model_state_dict, strict=True)
@@ -104,17 +100,18 @@ class InferenceEngine():
     def from_artifact(cls, artifact_path, device):
         cfg_file = f"{artifact_path}/config.yaml"
         cfg = OmegaConf.load(cfg_file)
-
+        dict_cfg = load_dict_from_yaml(cfg_file)
+        model_cfg = ModelConfig.model_validate(dict_cfg["model"])
         ckpt_file = f"{artifact_path}/weights.pt"
 
         model_state_dict = torch.load(f=ckpt_file, weights_only=True, map_location=device)
         model = DiffusionModel(
-            T=cfg.model.diffusion_steps,
-            in_channels=cfg.model.in_channels,
-            in_size=tuple(cfg.model.in_size),
-            attention_cl=ATTENTION_CLASSES[cfg.model.attention_cl],
-            attention_resolutions=tuple(cfg.model.attention_resolutions)
-        )
+                            diffusion_steps=model_cfg.diffusion_steps, 
+                            in_channels=model_cfg.in_channels, 
+                            in_size=model_cfg.in_size,
+                            attend_kind=model_cfg.attend_kind,
+                            attention_res=model_cfg.attention_res,
+                )
         model.load_state_dict(state_dict=model_state_dict, strict=True)
 
         model.to(device)
@@ -123,8 +120,8 @@ class InferenceEngine():
 
     @property
     def shape(self) -> tuple[int, int, int]:
-        H, W = tuple(self.cfg.model.in_size)
-        C = self.cfg.model.in_channels
+        H, W = tuple(self.cfg.in_size)
+        C = self.cfg.in_channels
         return (C, H, W)
 
 
@@ -176,8 +173,8 @@ class InferenceEngine():
         out_dir = out_dir or f'{self.run_folder}/samples/fid_{self.mode}_{self.weights}'
         os.makedirs(out_dir, exist_ok=True)
 
-        C = self.cfg.model.in_channels
-        H, W = tuple(self.cfg.model.in_size)
+        C = self.cfg.in_channels
+        H, W = tuple(self.cfg.in_size)
 
         for start in tqdm(range(0, n_samples, bs), desc=f"Generating {n_samples}"):
             # 0, 256, 512, .... 49920 

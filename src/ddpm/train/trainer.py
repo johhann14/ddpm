@@ -20,6 +20,8 @@ import argparse
 from itertools import islice
 
 from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
+
+from ddpm.config import load_dict_from_yaml, Config, ModelConfig, DataConfig, TrainConfig, LoggerConfig
 # class ModelConfig:
 
 #     def __init__(
@@ -268,61 +270,45 @@ if __name__ == "__main__":
 
     cfg = OmegaConf.load(args.cfg_path)
 
+    dict_cfg = load_dict_from_yaml(args.cfg_path)
 
-    experiment_cfg = cfg.experiment
-    data_cfg = cfg.data
-    train_cfg = cfg.training
-    model_cfg = cfg.model
-    logger_cfg = cfg.logger
+    
+    ####
 
-    from ddpm.models.modules import Attend_sdpa, Attend_flashTriton, Attend
-    attention_map = {
-        "sdpa": Attend_sdpa,
-        "naive": Attend,
-        "flashTriton": Attend_flashTriton,
-    }
+    ####
 
-    with CustomLogger(
-            logging=logger_cfg.logging,
-            dataset_name=logger_cfg.dataset_name,
-            run_name=logger_cfg.run_name,
-            use_mlflow=logger_cfg.use_mlflow
-        ) as lg:
-        
-        # Model init
-        model = DiffusionModel(
-                    T=model_cfg.diffusion_steps, 
-                    in_channels=model_cfg.in_channels, 
-                    in_size=tuple(model_cfg.in_size),
-                    attention_cl=attention_map[model_cfg.attention_cl],
-                    attention_resolutions=tuple(model_cfg.attention_resolutions),
+    experiment_cfg = Config.model_validate(dict_cfg["experiment"])
+    data_cfg = DataConfig.model_validate(dict_cfg["data"])
+    train_cfg = TrainConfig.model_validate(dict_cfg["training"])
+    model_cfg = ModelConfig.model_validate(dict_cfg["model"])
+    logger_cfg = LoggerConfig.model_validate(dict_cfg["logger"])
 
-        )
+
+    with CustomLogger(**logger_cfg.model_dump()) as lg:
+
+        # model init
+        model = DiffusionModel(**model_cfg.model_dump())
 
         # Trainer init
         trainer = Trainer(
                         diffusion_model=model,
-                        num_epochs=train_cfg.num_epochs,
-                        batch_size=train_cfg.batch_size,
-                        lr=train_cfg.lr,
-                        adam_betas=tuple(train_cfg.adam_betas),
-                        device=train_cfg.device,
-                        custom_loger=lg
+                        custom_loger=lg,
+                        **train_cfg.model_dump()
         )
 
         tr_loader, val_loader = get_loaders(dataset_name=data_cfg.dataset_name,
                                             batch_size=train_cfg.batch_size,
                                             num_workers=data_cfg.num_workers,
-                                            seed=experiment_cfg.seed,
+                                            seed=data_cfg.seed,
                                             max_samples=data_cfg.max_samples                
-                            )
+        )
 
         lg.log_params(cfg)
         lg.log_info(
-            {"n_parameters": trainer.count_parameters(),
-             "steps_per_epoch:": len(tr_loader),
-             "total_steps": len(tr_loader) * train_cfg.num_epochs, 
-             
+            {
+                "n_parameters": trainer.count_parameters(),
+                "steps_per_epoch:": len(tr_loader),
+                "total_steps": len(tr_loader) * train_cfg.num_epochs, 
             }
         )
         trainer.train(train_loader=tr_loader, val_loader=val_loader)

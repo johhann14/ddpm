@@ -78,8 +78,9 @@ def test_generate_forwards_seed(client, seed):
     r = client.post("/generate", json={"n_samples": 2, "seed": seed})
     assert r.status_code == 200
     data, params = client.app.state.model.calls[0]
-    assert int(data["n_samples"].iloc[0]) == 2
-    assert params == {"seed": seed}
+    assert data[0].n_samples == 2
+    assert data[0].seed == seed
+    # assert params == {"seed": seed}
 
 
 def test_generate_rejects_negative_seed(client):

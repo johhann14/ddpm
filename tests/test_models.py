@@ -9,7 +9,7 @@ Author: joh
 import torch
 import pytest
 from ddpm.models.models import DiffusionModel, AttentionFiLMResUNet
-from ddpm.models.modules import Attend_sdpa, Attend, Attend_flashTriton
+from ddpm.models.modules import AttendSDPA, Attend, AttendFlashTriton
 
 @pytest.fixture
 def unet():
@@ -22,7 +22,7 @@ def unet():
 
 @pytest.fixture
 def diffusion_model():
-    return DiffusionModel(T=1000, in_channels=3, in_size=(32,32), attention_cl=Attend_sdpa, attention_resolutions=[16])
+    return DiffusionModel(diffusion_steps=1000, in_channels=3, in_size=(32,32), attend_kind="sdpa", attention_res=[16])
 
 
 def test_unet_output_shape(unet):
@@ -32,7 +32,7 @@ def test_unet_output_shape(unet):
 @pytest.mark.parametrize("n", [16, 64, 256])
 def test_sdpa_matches_naive(n):
     q, k, v = (torch.randn(5, 4, n, 32) for _ in range(3))
-    torch.testing.assert_close(Attend_sdpa()(q, k, v), Attend()(q, k, v), atol=1e-5, rtol=1e-4)
+    torch.testing.assert_close(AttendSDPA()(q, k, v), Attend()(q, k, v), atol=1e-5, rtol=1e-4)
 
 
 def test_init_DiffusionModel(diffusion_model):

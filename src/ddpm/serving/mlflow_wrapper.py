@@ -15,7 +15,7 @@ import numpy as np
 # model input dans predict input : input and params
 class DDPMInput(BaseModel):
     n_samples: int 
-    seed: int
+    seed: int | None = None
 
 
 

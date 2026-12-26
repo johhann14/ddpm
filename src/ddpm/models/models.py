@@ -5,6 +5,7 @@
 Creation date: 2026-10-12 23:01:17
 Author: joh
 """
+from typing import Tuple, List
 
 import torch.nn as nn
 import torch
@@ -18,18 +19,31 @@ nn_cfg = {
 
 
 class DiffusionModel(nn.Module):
-    def __init__(self, T, in_channels, in_size, attention_cl, attention_resolutions):
+    def __init__(
+            self,
+            diffusion_steps: int= 1000, 
+            in_channels: int = 3, 
+            in_size: Tuple[int, ...] = (32, 32), 
+            initial_channels: int = 64,
+            base_channels: int = 64,
+            dim_mults: Tuple[int, ...] = (1, 2, 4, 8),
+            groups: int = 8,
+            dropout: float = 0.01,
+            attend_kind: str = "sdpa", 
+            attention_res: Tuple[int,] = (16,), 
+        ) -> None:
         super().__init__()
-        self.T = T
+        self.T = diffusion_steps
         self.network = AttentionFiLMResUNet(
                             in_channels=in_channels,
                             out_channels=in_channels,
-                            initial_channels=64,
-                            base_channels=64,
-                            dim_mults=(1, 2, 4, 8),
-                            groups=8,
-                            attention_cl=attention_cl,
-                            attention_resolutions=attention_resolutions,
+                            initial_channels=initial_channels,
+                            base_channels=base_channels,
+                            dim_mults=dim_mults,
+                            groups=groups,
+                            dropout=dropout,
+                            attend_kind=attend_kind,
+                            attention_resolutions=attention_res,
         )
 
 

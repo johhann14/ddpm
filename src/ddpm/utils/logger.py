@@ -61,9 +61,12 @@ class CustomLogger:
         self.dataset_name = dataset_name
         
     def mlflow_setup(self):
-        mlflow.set_tracking_uri(uri=MLFLOW_TRACKING_URI)
-        mlflow.set_experiment(f"{self.dataset_name}_ddpm")
-        mlflow.start_run(run_name=self.run_dir.name)
+        try:
+            mlflow.set_tracking_uri(uri=MLFLOW_TRACKING_URI)
+            mlflow.set_experiment(f"{self.dataset_name}_ddpm")
+            mlflow.start_run(run_name=self.run_dir.name)
+        except Exception as e:
+            logger.warning(f'Problem during mlflow setup {mlflow.get_tracking_uri() : {e} }')
 
     def log_key_value(self, key, value, epoch):
         self.trace[key].append(value)

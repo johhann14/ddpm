@@ -1,6 +1,6 @@
 experiment:
-  name: test_baseline
-  description: test run baseline after major bug fix
+  name: test
+  description: test run
   seed: 42
   tags: []
 
@@ -10,7 +10,7 @@ data:
   img_size: [32,32]
   num_channels: 3
   num_workers: 4
-  max_samples: 200
+  max_samples: 300
   seed: ${experiment.seed}
   batch_size: 128
 
@@ -23,8 +23,9 @@ model:
   base_channels: 64
   dim_mults: [1, 2, 4, 8]
   groups: 8
-  attention_cl: sdpa
-  attention_resolutions: [16]
+  attend_kind: sdpa
+  attention_res: [16]
+  dropout: 0.01
 
 #omega conf load correctly scientific notation numbers
 training:
